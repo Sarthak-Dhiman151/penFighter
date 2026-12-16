@@ -3,7 +3,7 @@ name: Android
 # There is no Android SDK (or JDK) in a normal dev sandbox, so the APK is built
 # here instead. It runs on any PR that touches the Android project (so a broken
 # Gradle change is caught before merge), on pushes to main, and on demand from
-# the Actions tab.
+# the Actions tab. Signed releases are a separate concern - see release.yml.
 
 on:
   workflow_dispatch:
@@ -58,32 +58,11 @@ jobs:
         working-directory: android
         run: ./gradlew assembleDebug
 
-      - name: Assemble signed release APK
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "No ANDROID_KEYSTORE_BASE64 secret configured - skipping the release build."
-            echo "See the README for how to create a keystore and turn this on."
-            exit 0
-          fi
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
-          {
-            echo "storeFile=$RUNNER_TEMP/release.keystore"
-            echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
-            echo "keyAlias=$ANDROID_KEY_ALIAS"
-            echo "keyPassword=$ANDROID_KEY_PASSWORD"
-          } > android/keystore.properties
-          (cd android && ./gradlew assembleRelease)
-
-      - name: Upload APKs
+      # Signed builds belong to .github/workflows/release.yml and only run for a
+      # version tag; this workflow hands out a debug APK for install testing.
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: pen-fight-android
           if-no-files-found: error
-          path: |
-            android/app/build/outputs/apk/debug/*.apk
-            android/app/build/outputs/apk/release/*.apk
+          path: android/app/build/outputs/apk/debug/*.apk

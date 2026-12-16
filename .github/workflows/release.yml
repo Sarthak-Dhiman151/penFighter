@@ -1,0 +1,126 @@
+name: Release
+
+# Push a tag like v1.0.0 and this builds a signed APK and publishes it on the
+# GitHub Releases page as PEN-FIGHT-1.0.0.apk. Signing needs four repository
+# secrets - see "Releasing" in the README - and the job fails loudly if they
+# are missing rather than quietly shipping something unsigned.
+#
+# It also runs on PRs that touch the Android project, where the signing and
+# publishing steps are skipped, so the release variant is proven to compile
+# before anyone actually tags.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'capacitor.config.ts'
+      - '.github/workflows/release.yml'
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # AGP 8.13 needs JDK 17+; Capacitor sets sourceCompatibility to 21.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Build the game
+        run: npm run build
+
+      - name: Sync web assets into the native project
+        run: npx cap sync android
+
+      - name: Check the tag matches the app version
+        if: github.ref_type == 'tag'
+        run: |
+          VERSION_NAME=$(sed -n 's/.*versionName "\(.*\)"/\1/p' android/app/build.gradle)
+          TAG_VERSION=${GITHUB_REF_NAME#v}
+          if [ -z "$VERSION_NAME" ]; then
+            echo "::error::Could not read versionName out of android/app/build.gradle"
+            exit 1
+          fi
+          if [ "$TAG_VERSION" != "$VERSION_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match versionName \"$VERSION_NAME\". Either bump versionName in android/app/build.gradle or tag v$VERSION_NAME."
+            exit 1
+          fi
+
+      - name: Configure release signing
+        if: github.ref_type == 'tag'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] \
+          || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Release signing is not configured. Create release.jks and set ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD - see README > Releasing."
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          {
+            echo "storeFile=$RUNNER_TEMP/release.keystore"
+            echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
+            echo "keyAlias=$ANDROID_KEY_ALIAS"
+            echo "keyPassword=$ANDROID_KEY_PASSWORD"
+          } > android/keystore.properties
+
+      # Without the tag the signing step above is skipped, so this deliberately
+      # produces an unsigned APK - its job here is only to prove the release
+      # variant still compiles.
+      - name: Assemble release APK
+        working-directory: android
+        run: ./gradlew assembleRelease
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          if [ ! -f "$APK" ]; then
+            echo "::error::Expected a signed APK at $APK"
+            ls -R android/app/build/outputs/apk || true
+            exit 1
+          fi
+          VERSION=${GITHUB_REF_NAME#v}
+          ASSET="PEN-FIGHT-${VERSION}.apk"
+          cp "$APK" "$ASSET"
+          sha256sum "$ASSET" > "$ASSET.sha256"
+
+          # Re-running a tag should refresh the assets rather than error out.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" \
+              --title "PEN FIGHT $GITHUB_REF_NAME" \
+              --generate-notes \
+              --verify-tag
+          fi
