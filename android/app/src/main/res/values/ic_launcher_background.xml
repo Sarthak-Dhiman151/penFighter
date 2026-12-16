@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Sampled from android/icon-source.png so the adaptive-icon background is
+         seamless behind the full-bleed foreground layer. -->
+    <color name="ic_launcher_background">#172842</color>
+</resources>

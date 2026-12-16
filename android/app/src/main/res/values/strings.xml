@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">PEN FIGHT</string>
+    <string name="title_activity_main">PEN FIGHT</string>
+    <string name="package_name">com.penfighter.app</string>
+    <string name="custom_url_scheme">com.penfighter.app</string>
+</resources>
