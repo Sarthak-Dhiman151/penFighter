@@ -57,6 +57,7 @@ The production build is a single self-contained `dist/index.html` — JS, CSS an
 ```bash
 npm ci            # install
 npm run typecheck # tsc --noEmit
+npm test          # physics + mesh-cache regression checks (scripts/verify-perf.ts)
 npm run build     # → dist/
 npm run preview   # serve the production build locally
 ```
@@ -67,8 +68,8 @@ Two workflows ship with the repo:
 
 | Workflow | Trigger | What it does |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | every pull request into `main` | `npm ci` → typecheck → build |
-| `.github/workflows/deploy.yml` | every push to `main` | typecheck → build → publish `dist/` to GitHub Pages |
+| `.github/workflows/ci.yml` | every pull request into `main` | `npm ci` → typecheck → test → build |
+| `.github/workflows/deploy.yml` | every push to `main` | typecheck → test → build → publish `dist/` to GitHub Pages |
 
 One-time setup: open **Settings → Pages → Build and deployment → Source** and select **GitHub Actions**. After the first push to `main`, the site is live at `https://sarthak-dhiman151.github.io/penFighter/`.
 

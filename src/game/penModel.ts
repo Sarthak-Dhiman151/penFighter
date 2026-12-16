@@ -352,7 +352,26 @@ const SPEC_COLORED_PENS = new Set<PenBarrelStyle>([
   'rorito_termax',
 ]);
 
+// Building a pen allocates fresh geometry plus several MeshPhysicalMaterials,
+// each of which forces a WebGL program compile the first time it is drawn — that
+// is the hitch you feel when scrolling the armory or starting a round, and it
+// recurred on every single rebuild. Build each pen once and clone it afterwards:
+// Object3D.clone() shares geometry and materials by reference, so clones need no
+// new GPU resources and no shader compiles. Sharing is safe because nothing in
+// the codebase mutates a pen's materials or geometry after construction, and
+// nothing ever disposes them (only per-instance marker rings are disposed).
+const penMeshCache = new Map<PenSpec, THREE.Group>();
+
 export function buildPenMesh(spec: PenSpec): THREE.Group {
+  let prototype = penMeshCache.get(spec);
+  if (!prototype) {
+    prototype = createPenMesh(spec);
+    penMeshCache.set(spec, prototype);
+  }
+  return prototype.clone();
+}
+
+function createPenMesh(spec: PenSpec): THREE.Group {
   const root = new THREE.Group();
   root.name = `pen_${spec.id}`;
 

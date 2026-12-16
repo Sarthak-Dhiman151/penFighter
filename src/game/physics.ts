@@ -67,7 +67,20 @@ export interface FlickPreviewSample {
  * Zones with larger radius (e.g., chunky rubber grip on Sello Gripper) and closer to
  * the Center of Mass carry higher normal load on the wooden bench.
  */
+// Contact zones are a pure function of the pen spec, but they were rebuilt from
+// scratch on every aim-preview frame and every grip-telemetry query. Callers only
+// ever read the result, so build it once per spec and share it.
+const contactZoneCache = new Map<PenSpec, ContactZone[]>();
+
 export function buildContactZones(spec: PenSpec): ContactZone[] {
+  const cached = contactZoneCache.get(spec);
+  if (cached) return cached;
+  const zones = computeContactZones(spec);
+  contactZoneCache.set(spec, zones);
+  return zones;
+}
+
+function computeContactZones(spec: PenSpec): ContactZone[] {
   const capSpan = Math.max(0.18, spec.capEndFrac + 0.46);
   const barrelSpan = Math.max(0.2, spec.gripStartFrac - spec.capEndFrac);
   const gripSpan = Math.max(0.14, spec.coneStartFrac - spec.gripStartFrac);
@@ -226,9 +239,13 @@ export function predictFlickTrajectory(
   hop: boolean,
   sampleTimes: number[],
   surfFriction = 1,
-  surfDamping = 1
+  surfDamping = 1,
+  precomputedCalc?: ReturnType<typeof computeFlickVelocities>
 ): FlickPreviewSample[] {
-  const calc = computeFlickVelocities(spec, axisX, axisZ, strikeFrac, dirX, dirZ, power, hop);
+  // Callers that already computed the launch velocities (renderAimSet does, for
+  // its arrow) pass them in so the preview does not pay for them twice.
+  const calc =
+    precomputedCalc ?? computeFlickVelocities(spec, axisX, axisZ, strikeFrac, dirX, dirZ, power, hop);
   const zones = buildContactZones(spec);
   const gMag = Math.abs(GRAVITY);
   const totalNormal = spec.mass * gMag;
@@ -376,6 +393,15 @@ export class PenPhysicsWorld {
 
     this.world = new CANNON.World();
     this.world.gravity.set(0, GRAVITY, 0);
+    // Deliberately left on the default NaiveBroadphase. SAPBroadphase looks like
+    // the obvious upgrade (O(n^2) -> sweep-and-prune) but is *not* equivalent in
+    // cannon-es: it sorts bodies by AABB lower bound while its early-exit in
+    // checkBounds() tests bounding spheres, so the break can fire before the
+    // sorted order guarantees it is safe. scripts/findings/sap-vs-naive.ts
+    // measures this — across 400 random layouts SAP dropped 9 genuinely
+    // overlapping pairs — and on a real 8-pen desk it was no faster anyway
+    // (bodies are ~11-20, so the naive scan is already cheap). Don't swap it
+    // without re-running that script; scripts/verify-perf.ts guards the choice.
     this.world.broadphase = new CANNON.NaiveBroadphase();
     this.world.allowSleep = false;
 
@@ -698,7 +724,13 @@ export class PenPhysicsWorld {
     const halfW = this.arena.width * 0.5;
     const halfD = this.arena.depth * 0.5;
     let steps = 0;
-    const maxSubsteps = 16;
+    // Cap the catch-up work a single frame may do. At 360 Hz a healthy 60 fps
+    // frame needs exactly 6 substeps; 8 leaves headroom down to ~45 fps. The old
+    // ceiling of 16 let one slow frame schedule twice the work, which made the
+    // *next* frame slower too — the feedback loop that reads as stutter. Surplus
+    // time is dropped instead, so a hitch degrades into a brief slow-motion
+    // rather than a cascade of ever-longer frames.
+    const maxSubsteps = 8;
 
     while (this.accumulator >= FIXED_DT && steps < maxSubsteps) {
       this.applyMicroDynamics(FIXED_DT, halfW, halfD);
