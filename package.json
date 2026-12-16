@@ -14,6 +14,7 @@
     "test": "tsx scripts/verify-perf.ts"
   },
   "dependencies": {
+    "@capacitor/core": "^8.7.1",
     "@types/three": "^0.187.0",
     "cannon-es": "^0.20.0",
     "clsx": "2.1.1",
@@ -24,6 +25,8 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@capacitor/android": "^8.7.1",
+    "@capacitor/cli": "^8.7.1",
     "@tailwindcss/vite": "4.1.17",
     "@types/node": "22.19.17",
     "@types/react": "19.2.7",

@@ -85,6 +85,68 @@ Requires Node.js 20.19 or newer (see `engines` in `package.json`).
 
 ---
 
+## Android app
+
+The same `dist/` bundle also ships as a native Android app. Capacitor wraps the static build in a WebView shell, so there is **no second codebase** — one `npm run build` feeds both the website and the APK.
+
+| Path | What it is |
+| --- | --- |
+| `capacitor.config.ts` | app id `com.penfighter.app`, name, `webDir`, WebView background |
+| `android/` | generated Gradle project (min SDK 24, target/compile SDK 36) |
+| `android/icon-source.png` | 1024² launcher icon source art |
+| `scripts/gen-android-icons.sh` | rebuilds every icon and splash from that source |
+| `.github/workflows/android.yml` | builds the APK in CI |
+
+The display is kept awake while the app is in front — pen fights are slow, deliberate turns — and `android:isGame` tells the platform it is a game.
+
+### Get an APK
+
+No Android SDK is assumed on your machine, so CI does the building:
+
+1. **Actions → Android → Run workflow.** It also runs on any push to `main` that touches `android/`, `capacitor.config.ts` or the workflow itself.
+2. Download the **`pen-fight-android`** artifact when the run finishes.
+3. Copy `app-debug.apk` onto a device and open it (allow installs from unknown sources).
+
+`app-debug.apk` is signed with the debug key: perfect for your own devices, not for the Play Store.
+
+### Build locally
+
+```bash
+npm ci && npm run build
+npx cap sync android          # copies dist/ into android/app/src/main/assets
+cd android && ./gradlew assembleDebug
+# → android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+Needs JDK 17+ and the Android SDK (Android Studio supplies both, with `ANDROID_HOME` set) and Node 22+, because Capacitor 8's CLI requires it. `android/app/src/main/assets/public` is deliberately git-ignored, so `cap sync` must run before every Gradle build — CI does that for you.
+
+### Release signing (optional)
+
+To get a build you can hand to other people, create a keystore once and store it as repository secrets:
+
+```bash
+keytool -genkey -v -keystore release.jks -keyalg RSA -keysize 2048 \
+  -validity 10000 -alias penfighter
+base64 < release.jks | tr -d '\n'    # paste the output below
+```
+
+| Secret | Value |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | output of `base64 < release.jks \| tr -d '\n'` |
+| `ANDROID_KEYSTORE_PASSWORD` | keystore password |
+| `ANDROID_KEY_ALIAS` | `penfighter`, or whatever `-alias` you chose |
+| `ANDROID_KEY_PASSWORD` | key password |
+
+With those set the workflow also produces a signed `app-release.apk`; without them it just skips that step. Never commit the `.jks` — `android/.gitignore` already excludes keystores and `keystore.properties`.
+
+### Updating the app
+
+- **Version:** bump `versionCode` (an integer that must increase for every release) and `versionName` in `android/app/build.gradle`.
+- **Icon:** edit `android/icon-source.png`, then run `bash scripts/gen-android-icons.sh`.
+- **Game code:** nothing extra — the APK packages whatever `npm run build` produced.
+
+---
+
 ## Credits
 
 Pen names, brands and prices are playful parodies inspired by common Indian school stationery. They are not affiliated with or endorsed by any real brand.
