@@ -50,6 +50,40 @@ Built with **Three.js** (rendering), **cannon-es** (rigid-body physics), **React
 
 ---
 
+## Deployment
+
+The production build is a single self-contained `dist/index.html` — JS, CSS and markup are inlined by `vite-plugin-singlefile`, so anything that serves static files can host it.
+
+```bash
+npm ci            # install
+npm run typecheck # tsc --noEmit
+npm run build     # → dist/
+npm run preview   # serve the production build locally
+```
+
+### GitHub Pages
+
+Two workflows ship with the repo:
+
+| Workflow | Trigger | What it does |
+| --- | --- | --- |
+| `.github/workflows/ci.yml` | every pull request into `main` | `npm ci` → typecheck → build |
+| `.github/workflows/deploy.yml` | every push to `main` | typecheck → build → publish `dist/` to GitHub Pages |
+
+One-time setup: open **Settings → Pages → Build and deployment → Source** and select **GitHub Actions**. After the first push to `main`, the site is live at `https://sarthak-dhiman151.github.io/penFighter/`.
+
+### Base path
+
+`vite.config.ts` uses a relative `base` (`./`), so the same build works from the site root, from a sub-path (GitHub Pages project sites) or from a custom domain without rebuilding. Override it when you need an absolute base:
+
+```bash
+BASE_PATH=/penFighter/ npm run build
+```
+
+Requires Node.js 20.19 or newer (see `engines` in `package.json`).
+
+---
+
 ## Credits
 
 Pen names, brands and prices are playful parodies inspired by common Indian school stationery. They are not affiliated with or endorsed by any real brand.
