@@ -1,12 +1,16 @@
 {
-  "name": "react-vite-tailwind",
+  "name": "pen-fighter",
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@types/three": "^0.187.0",
