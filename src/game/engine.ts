@@ -35,6 +35,10 @@ import {
 import { computeAIShot } from './ai';
 import { soundEngine } from './audio';
 
+// Forward-integration checkpoints for the aim trajectory preview. Module-level so
+// the per-frame aim update does not reallocate it (it is only ever read).
+const AIM_SAMPLE_TIMES = [0.09, 0.18, 0.28, 0.39, 0.52, 0.68, 0.88];
+
 interface VisualPen {
   id: string;
   mesh: THREE.Group;
@@ -421,6 +425,21 @@ export class PenFightEngine {
   private tmpVec3B = new THREE.Vector3();
   private tmpAxis = new THREE.Vector3();
 
+  // Adaptive resolution: the scene renders with MSAA, a 2048px shadow pass and
+  // clearcoat MeshPhysicalMaterials, which is fill-rate bound on most laptops and
+  // phones. Rather than pick one quality level for all hardware, measure real
+  // frame times and trade pixels for framerate (up to pixelRatioBase only).
+  private pixelRatioBase = 1;
+  private pixelRatioCurrent = 1;
+  private frameEmaMs = 16.7;
+  private lastQualityEvalMs = 0;
+  private qualityStartedMs = 0;
+  private headroomSinceMs = 0;
+
+  // Reused every frame by updatePenMarkersAndEdgeGlows to avoid a per-frame Set
+  // allocation (and the GC churn that comes with it).
+  private scratchControllableIds = new Set<string>();
+
   constructor(
     container: HTMLElement,
     onHUDUpdate: (state: GameHUDState) => void
@@ -435,10 +454,15 @@ export class PenFightEngine {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobile ? 1.75 : 2));
+    this.pixelRatioBase = Math.min(window.devicePixelRatio || 1, mobile ? 1.75 : 2);
+    this.pixelRatioCurrent = this.pixelRatioBase;
+    this.renderer.setPixelRatio(this.pixelRatioCurrent);
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // PCFSoft costs roughly twice PCF per shaded fragment, and at this scene's
+    // shadow scale (a sun key at 2048px over a flat desk) the softer filter is
+    // not distinguishable. Biggest single GPU saving available here.
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -528,6 +552,9 @@ export class PenFightEngine {
     this.resizeObserver.observe(this.container);
 
     this.lastFrameMs = performance.now();
+    // First frames include shader compiles and texture uploads; never let those
+    // one-off spikes count against the measured frame time.
+    this.qualityStartedMs = this.lastFrameMs;
     this.emitHUD();
     this.loop(this.lastFrameMs);
   }
@@ -806,6 +833,16 @@ export class PenFightEngine {
 
     while (this.matchGroup.children.length > 0) {
       this.matchGroup.remove(this.matchGroup.children[0]);
+    }
+    // The marker rings and CoM dots are per-instance (the pen meshes themselves
+    // are shared prototypes and must never be disposed), so free their GPU
+    // resources here — otherwise every round leaks a handful of buffers and the
+    // game gets steadily heavier the longer you play.
+    for (const vp of this.visualPens.values()) {
+      vp.ringMesh.geometry.dispose();
+      (vp.ringMesh.material as THREE.Material).dispose();
+      vp.comDot.geometry.dispose();
+      (vp.comDot.material as THREE.Material).dispose();
     }
     this.visualPens.clear();
     if (this.physics) {
@@ -1909,13 +1946,81 @@ export class PenFightEngine {
   }
 
   // ---------------------------------------------------------------------------
+  // Adaptive quality
+  // ---------------------------------------------------------------------------
+  /**
+   * Hold a smooth frame rate by scaling render resolution instead of letting the
+   * frame rate collapse. Frame time is smoothed with an EMA and compared against
+   * a dead band: below ~48 fps we shed pixels, and we only earn them back after
+   * several seconds of *sustained* headroom.
+   *
+   * Two details matter. The dead band (48–57 fps) is what stops a machine sitting
+   * on the edge from oscillating between two quality levels. And recovery must be
+   * sustained rather than instantaneous: a 60 Hz display vsyncs at 16.7 ms, so a
+   * one-sample "am I fast enough" test would read as headroom forever, climb,
+   * lose 60 fps, drop, and loop.
+   */
+  private adaptQuality(nowMs: number, frameDeltaSec: number): void {
+    // Warm-up: shader compiles and texture uploads are one-off spikes, not a
+    // sustained load, and must never trigger a downgrade.
+    if (this.qualityStartedMs > 0 && nowMs - this.qualityStartedMs < 1500) return;
+    // Tab switches, GC pauses and breakpoint stalls are discontinuities, not a
+    // quality signal — measuring them would downgrade a perfectly fast machine.
+    if (frameDeltaSec <= 0 || frameDeltaSec > 0.3) return;
+
+    this.frameEmaMs += (frameDeltaSec * 1000 - this.frameEmaMs) * 0.05;
+    if (nowMs - this.lastQualityEvalMs < 500) return;
+    this.lastQualityEvalMs = nowMs;
+
+    const floor = Math.min(this.pixelRatioBase, 0.8);
+
+    if (this.frameEmaMs > 21 && this.pixelRatioCurrent > floor) {
+      // Sustained sub-48 fps: drop quickly, and harder the worse the shortfall.
+      this.headroomSinceMs = 0;
+      const step = this.frameEmaMs > 34 ? 0.6 : 0.3;
+      this.applyPixelRatio(Math.max(floor, this.pixelRatioCurrent - step));
+      return;
+    }
+
+    if (this.pixelRatioCurrent >= this.pixelRatioBase) {
+      this.headroomSinceMs = 0;
+      return;
+    }
+
+    if (this.frameEmaMs < 17.5) {
+      if (this.headroomSinceMs === 0) {
+        this.headroomSinceMs = nowMs;
+      } else if (nowMs - this.headroomSinceMs >= 6000) {
+        // Credible, repeated headroom: creep back toward the device cap.
+        this.applyPixelRatio(Math.min(this.pixelRatioBase, this.pixelRatioCurrent + 0.1));
+        this.headroomSinceMs = nowMs;
+      }
+    } else {
+      this.headroomSinceMs = 0;
+    }
+  }
+
+  private applyPixelRatio(value: number): void {
+    const rounded = Math.round(value * 100) / 100;
+    if (rounded === this.pixelRatioCurrent) return;
+    this.pixelRatioCurrent = rounded;
+    // setPixelRatio re-applies the current CSS size internally, so the canvas
+    // keeps its layout and only the backing store changes.
+    this.renderer.setPixelRatio(rounded);
+  }
+
+  // ---------------------------------------------------------------------------
   // Frame Update Loop
   // ---------------------------------------------------------------------------
   private loop = (nowMs: number): void => {
     this.rafId = requestAnimationFrame(this.loop);
-    const rawDt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+    // Keep the unclamped delta around: quality adaptation needs to see real frame
+    // times, while simulation wants a clamped one.
+    const frameDeltaSec = (nowMs - this.lastFrameMs) / 1000;
+    const rawDt = Math.min(0.05, Math.max(0.001, frameDeltaSec));
     this.lastFrameMs = nowMs;
     this.elapsedSec += rawDt;
+    this.adaptQuality(nowMs, frameDeltaSec);
 
     // Gentle chalk-dust mote drift in golden sunbeams
     this.dustPoints.position.y = Math.sin(this.elapsedSec * 0.35) * 0.45;
@@ -2084,7 +2189,11 @@ export class PenFightEngine {
 
   private updatePenMarkersAndEdgeGlows(): void {
     const pulse = 0.5 + 0.5 * Math.sin(this.elapsedSec * 5.2);
-    const controllableIds = new Set(this.getControllableFighters().map((f) => f.id));
+    // Reuse a persistent Set — this runs every frame and previously allocated a
+    // fresh Set plus a mapped array on each one.
+    const controllableIds = this.scratchControllableIds;
+    controllableIds.clear();
+    for (const f of this.getControllableFighters()) controllableIds.add(f.id);
 
     let gNorth = false;
     let gSouth = false;
@@ -2209,8 +2318,8 @@ export class PenFightEngine {
     }
 
     // Exact forward-integrated 5-zone Stribeck trajectory & grip-pivot ghost pen orientation!
-    const calc = computeFlickVelocities(spec, ax, az, strikeFrac, dirX, dirZ, Math.max(0.08, power), hop);
-    const sampleTimes = [0.09, 0.18, 0.28, 0.39, 0.52, 0.68, 0.88];
+    const clampedPower = Math.max(0.08, power);
+    const calc = computeFlickVelocities(spec, ax, az, strikeFrac, dirX, dirZ, clampedPower, hop);
     const samples = predictFlickTrajectory(
       spec,
       pos.x,
@@ -2220,11 +2329,12 @@ export class PenFightEngine {
       strikeFrac,
       dirX,
       dirZ,
-      Math.max(0.08, power),
+      clampedPower,
       hop,
-      sampleTimes,
+      AIM_SAMPLE_TIMES,
       this.surface.friction,
-      this.surface.damping
+      this.surface.damping,
+      calc
     );
 
     for (let i = 0; i < vis.dots.length; i++) {
