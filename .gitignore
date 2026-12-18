@@ -34,3 +34,9 @@ lerna-debug.log*
 # OS files
 .DS_Store
 Thumbs.db
+
+# Android release signing - a committed private key would let anyone ship
+# updates under this app's identity, so keep these out unconditionally.
+*.jks
+*.keystore
+keystore.properties

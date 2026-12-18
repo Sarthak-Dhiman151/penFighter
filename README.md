@@ -95,7 +95,8 @@ The same `dist/` bundle also ships as a native Android app. Capacitor wraps the 
 | `android/` | generated Gradle project (min SDK 24, target/compile SDK 36) |
 | `android/icon-source.png` | 1024² launcher icon source art |
 | `scripts/gen-android-icons.sh` | rebuilds every icon and splash from that source |
-| `.github/workflows/android.yml` | builds the APK in CI |
+| `.github/workflows/android.yml` | builds a debug APK in CI (install testing) |
+| `.github/workflows/release.yml` | on a `v*` tag: signs and publishes the APK to Releases |
 
 The display is kept awake while the app is in front — pen fights are slow, deliberate turns — and `android:isGame` tells the platform it is a game.
 
@@ -118,26 +119,69 @@ cd android && ./gradlew assembleDebug
 # → android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Needs JDK 17+ and the Android SDK (Android Studio supplies both, with `ANDROID_HOME` set) and Node 22+, because Capacitor 8's CLI requires it. `android/app/src/main/assets/public` is deliberately git-ignored, so `cap sync` must run before every Gradle build — CI does that for you.
+Needs JDK 21+ and the Android SDK (Android Studio supplies both, with `ANDROID_HOME` set — Capacitor sets `sourceCompatibility` to 21) and Node 22+, because Capacitor 8's CLI requires it. `android/app/src/main/assets/public` is deliberately git-ignored, so `cap sync` must run before every Gradle build — CI does that for you.
 
-### Release signing (optional)
+### Releasing
 
-To get a build you can hand to other people, create a keystore once and store it as repository secrets:
+A release is a tagged build: push `vX.Y.Z` and CI signs the APK and publishes it
+on the repository's **Releases** page as `PEN-FIGHT-X.Y.Z.apk`, alongside a
+`.sha256` for checking the download. The tag must match `versionName` in
+`android/app/build.gradle`, or the workflow refuses to publish.
+
+Signing is set up once, in four steps.
+
+**1. Create the keystore.** Needs a JDK — `keytool` ships with it, and
+Android Studio's embedded JDK works too.
 
 ```bash
-keytool -genkey -v -keystore release.jks -keyalg RSA -keysize 2048 \
+keytool -genkeypair -v -keystore release.jks -keyalg RSA -keysize 2048 \
   -validity 10000 -alias penfighter
-base64 < release.jks | tr -d '\n'    # paste the output below
+```
+
+It prompts for a password, then a name and organisation. Those only go into a
+self-signed certificate that exists purely to sign the APK, so anything you like
+works. `*.jks` is git-ignored at the repo root as well as under `android/`.
+
+> **Back up `release.jks`.** If it is lost you can never ship another update
+> under the same signature — existing installs could only be replaced by
+> uninstalling first.
+
+**2. Store the four secrets** — either in **Settings → Secrets and variables →
+Actions**, or from a terminal:
+
+```bash
+base64 < release.jks | tr -d '\n' | gh secret set ANDROID_KEYSTORE_BASE64
+gh secret set ANDROID_KEY_ALIAS --body penfighter
+
+printf 'Keystore password: '; read -s P; echo
+printf '%s' "$P" | gh secret set ANDROID_KEYSTORE_PASSWORD; unset P
+
+printf 'Key password:       '; read -s P; echo
+printf '%s' "$P" | gh secret set ANDROID_KEY_PASSWORD; unset P
 ```
 
 | Secret | Value |
 | --- | --- |
-| `ANDROID_KEYSTORE_BASE64` | output of `base64 < release.jks \| tr -d '\n'` |
-| `ANDROID_KEYSTORE_PASSWORD` | keystore password |
-| `ANDROID_KEY_ALIAS` | `penfighter`, or whatever `-alias` you chose |
-| `ANDROID_KEY_PASSWORD` | key password |
+| `ANDROID_KEYSTORE_BASE64` | the keystore, base64 encoded on one line |
+| `ANDROID_KEYSTORE_PASSWORD` | password you gave `keytool` |
+| `ANDROID_KEY_ALIAS` | `penfighter` |
+| `ANDROID_KEY_PASSWORD` | the key password (same as the above if you accepted the default) |
 
-With those set the workflow also produces a signed `app-release.apk`; without them it just skips that step. Never commit the `.jks` — `android/.gitignore` already excludes keystores and `keystore.properties`.
+**3. Bump the version** in `android/app/build.gradle` — `versionCode` is an
+integer that must increase for every release, and `versionName` must equal the
+tag without its `v`.
+
+**4. Tag and push:**
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+The `Release` workflow checks the tag against `versionName`, rebuilds the game,
+signs it with your keystore and publishes it. If any secret is missing it fails
+with an explicit error rather than quietly shipping an unsigned build. Re-running
+the same tag refreshes the attached files instead of erroring.
 
 ### Updating the app
 
