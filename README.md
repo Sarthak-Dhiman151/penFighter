@@ -98,7 +98,7 @@ The same `dist/` bundle also ships as a native Android app. Capacitor wraps the 
 | `.github/workflows/android.yml` | builds a debug APK in CI (install testing) |
 | `.github/workflows/release.yml` | on a `v*` tag: publishes the APK to Releases |
 
-The display is kept awake while the app is in front — pen fights are slow, deliberate turns — and `android:isGame` tells the platform it is a game.
+The display is kept awake while the app is in front — pen fights are slow, deliberate turns — the status bar stays hidden so the desk gets the whole screen (swipe down from the top edge to peek at it), and `android:isGame` tells the platform it is a game.
 
 ### Get an APK
 
