@@ -96,7 +96,7 @@ The same `dist/` bundle also ships as a native Android app. Capacitor wraps the 
 | `android/icon-source.png` | 1024² launcher icon source art |
 | `scripts/gen-android-icons.sh` | rebuilds every icon and splash from that source |
 | `.github/workflows/android.yml` | builds a debug APK in CI (install testing) |
-| `.github/workflows/release.yml` | on a `v*` tag: signs and publishes the APK to Releases |
+| `.github/workflows/release.yml` | on a `v*` tag: publishes the APK to Releases |
 
 The display is kept awake while the app is in front — pen fights are slow, deliberate turns — and `android:isGame` tells the platform it is a game.
 
@@ -123,65 +123,28 @@ Needs JDK 21+ and the Android SDK (Android Studio supplies both, with `ANDROID_H
 
 ### Releasing
 
-A release is a tagged build: push `vX.Y.Z` and CI signs the APK and publishes it
-on the repository's **Releases** page as `PEN-FIGHT-X.Y.Z.apk`, alongside a
-`.sha256` for checking the download. The tag must match `versionName` in
-`android/app/build.gradle`, or the workflow refuses to publish.
-
-Signing is set up once, in four steps.
-
-**1. Create the keystore.** Needs a JDK — `keytool` ships with it, and
-Android Studio's embedded JDK works too.
-
-```bash
-keytool -genkeypair -v -keystore release.jks -keyalg RSA -keysize 2048 \
-  -validity 10000 -alias penfighter
-```
-
-It prompts for a password, then a name and organisation. Those only go into a
-self-signed certificate that exists purely to sign the APK, so anything you like
-works. `*.jks` is git-ignored at the repo root as well as under `android/`.
-
-> **Back up `release.jks`.** If it is lost you can never ship another update
-> under the same signature — existing installs could only be replaced by
-> uninstalling first.
-
-**2. Store the four secrets** — either in **Settings → Secrets and variables →
-Actions**, or from a terminal:
-
-```bash
-base64 < release.jks | tr -d '\n' | gh secret set ANDROID_KEYSTORE_BASE64
-gh secret set ANDROID_KEY_ALIAS --body penfighter
-
-printf 'Keystore password: '; read -s P; echo
-printf '%s' "$P" | gh secret set ANDROID_KEYSTORE_PASSWORD; unset P
-
-printf 'Key password:       '; read -s P; echo
-printf '%s' "$P" | gh secret set ANDROID_KEY_PASSWORD; unset P
-```
-
-| Secret | Value |
-| --- | --- |
-| `ANDROID_KEYSTORE_BASE64` | the keystore, base64 encoded on one line |
-| `ANDROID_KEYSTORE_PASSWORD` | password you gave `keytool` |
-| `ANDROID_KEY_ALIAS` | `penfighter` |
-| `ANDROID_KEY_PASSWORD` | the key password (same as the above if you accepted the default) |
-
-**3. Bump the version** in `android/app/build.gradle` — `versionCode` is an
-integer that must increase for every release, and `versionName` must equal the
-tag without its `v`.
-
-**4. Tag and push:**
+Push a matching tag and CI publishes the APK on the repository's **Releases**
+page. No signing setup, no secrets, nothing to configure:
 
 ```bash
 git tag v1.0.0
 git push origin v1.0.0
 ```
 
-The `Release` workflow checks the tag against `versionName`, rebuilds the game,
-signs it with your keystore and publishes it. If any secret is missing it fails
-with an explicit error rather than quietly shipping an unsigned build. Re-running
-the same tag refreshes the attached files instead of erroring.
+The `Release` workflow rebuilds the game, refuses the tag unless it equals
+`versionName` in `android/app/build.gradle`, and attaches `PEN-FIGHT-1.0.0.apk`
+plus a `.sha256` for checking the download. Re-running the same tag refreshes
+the attached files instead of erroring.
+
+Two things worth knowing:
+
+- **It is a debug-signed build.** That is enough to install on any device, but
+  the key belongs to the build environment rather than to you. If a later release
+  ends up signed with a different key, Android refuses to install it over the old
+  one - you have to uninstall first, which clears the career stats in
+  `localStorage`. A keystore fixes it if that ever becomes a problem.
+- **Bump `versionCode`** in `android/app/build.gradle` (an integer, every
+  release) and keep `versionName` equal to the tag without its `v`.
 
 ### Updating the app
 
