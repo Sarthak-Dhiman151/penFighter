@@ -1,21 +1,14 @@
 name: Release
 
-# Push a tag like v1.0.0 and this builds a signed APK and publishes it on the
-# GitHub Releases page as PEN-FIGHT-1.0.0.apk. Signing needs four repository
-# secrets - see "Releasing" in the README - and the job fails loudly if they
-# are missing rather than quietly shipping something unsigned.
+# Push a tag like v1.0.0 and this publishes the APK on the GitHub Releases page
+# as PEN-FIGHT-1.0.0.apk, alongside a .sha256 for checking the download.
 #
-# It also runs on PRs that touch the Android project, where the signing and
-# publishing steps are skipped, so the release variant is proven to compile
-# before anyone actually tags.
+# No signing setup is required: the debug build ships already signed with a key
+# the build environment generates, which is enough to install it on a device.
+# (See the caveat under "Releasing" in the README.) Tag-only on purpose - the
+# build itself is already covered by ci.yml and android.yml.
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'android/**'
-      - 'capacitor.config.ts'
-      - '.github/workflows/release.yml'
   push:
     tags:
       - 'v*'
@@ -46,6 +39,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # A tag can be cut from any commit, so re-check rather than assume the
+      # branch it came from went green.
       - name: Verify
         run: |
           npm run typecheck
@@ -58,7 +53,6 @@ jobs:
         run: npx cap sync android
 
       - name: Check the tag matches the app version
-        if: github.ref_type == 'tag'
         run: |
           VERSION_NAME=$(sed -n 's/.*versionName "\(.*\)"/\1/p' android/app/build.gradle)
           TAG_VERSION=${GITHUB_REF_NAME#v}
@@ -71,42 +65,19 @@ jobs:
             exit 1
           fi
 
-      - name: Configure release signing
-        if: github.ref_type == 'tag'
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] \
-          || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
-            echo "::error::Release signing is not configured. Create release.jks and set ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD - see README > Releasing."
-            exit 1
-          fi
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
-          {
-            echo "storeFile=$RUNNER_TEMP/release.keystore"
-            echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
-            echo "keyAlias=$ANDROID_KEY_ALIAS"
-            echo "keyPassword=$ANDROID_KEY_PASSWORD"
-          } > android/keystore.properties
-
-      # Without the tag the signing step above is skipped, so this deliberately
-      # produces an unsigned APK - its job here is only to prove the release
-      # variant still compiles.
-      - name: Assemble release APK
+      # The debug variant is the one that is actually installable - assembleRelease
+      # produces an APK with no signature at all, and Android refuses those.
+      - name: Assemble APK
         working-directory: android
-        run: ./gradlew assembleRelease
+        run: ./gradlew assembleDebug
 
       - name: Publish GitHub Release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          APK=android/app/build/outputs/apk/release/app-release.apk
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
           if [ ! -f "$APK" ]; then
-            echo "::error::Expected a signed APK at $APK"
+            echo "::error::Expected an APK at $APK"
             ls -R android/app/build/outputs/apk || true
             exit 1
           fi
