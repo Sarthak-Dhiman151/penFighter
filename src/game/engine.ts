@@ -34,6 +34,8 @@ import {
 } from './physics';
 import { computeAIShot } from './ai';
 import { soundEngine } from './audio';
+import type { DeviceId, NetMessage, NetMatchPlan } from './net/protocol';
+import type { PenBodySnapshot } from './types';
 
 // Forward-integration checkpoints for the aim trajectory preview. Module-level so
 // the per-frame aim update does not reallocate it (it is only ever read).
@@ -335,6 +337,18 @@ export class PenFightEngine {
   private roundKOCount = 0;
   private koFlashPos: THREE.Vector3 | null = null;
   private career: CareerStats = loadCareerStats();
+
+  // ---- Local WiFi multiplayer (authoritative-host model) ----
+  // Non-null while this device participates in a LAN match. The host runs the
+  // single physics world and streams snapshots; clients mirror them and send
+  // flicks for the pens they own (per netPlan.owners).
+  private netPlan: NetMatchPlan | null = null;
+  private netLocalId: DeviceId = 'host';
+  private netRole: 'host' | 'client' | null = null;
+  private netSnapshot: { hud: GameHUDState; pens: PenBodySnapshot[] } | null = null;
+  private netBroadcastAccum = 0;
+  /** Outbound transport, wired by App to the LanSession. */
+  public netOut: ((msg: NetMessage) => void) | null = null;
 
   // Live homescreen AI-vs-AI attract-mode exhibition state
   private demoPhysics: PenPhysicsWorld | null = null;
@@ -758,6 +772,10 @@ export class PenFightEngine {
     this.emitHUD();
   }
 
+  public getConfig(): MatchConfig {
+    return { ...this.config };
+  }
+
   public updateConfig(patch: Partial<MatchConfig>): void {
     const prevArena = this.config.arenaId;
     this.config = { ...this.config, ...patch };
@@ -776,10 +794,6 @@ export class PenFightEngine {
       this.rebuildArenaVisual(this.currentArena);
     }
     this.emitHUD();
-  }
-
-  public getConfig(): MatchConfig {
-    return { ...this.config };
   }
 
   public startMatch(override?: Partial<MatchConfig>): void {
@@ -811,7 +825,7 @@ export class PenFightEngine {
   }
 
   private isHumanController(c: FighterSlot['controller']): boolean {
-    return c !== 'ai';
+    return c !== 'ai' && c !== 'net';
   }
 
   private clearMatch(): void {
@@ -908,13 +922,18 @@ export class PenFightEngine {
     this.winnerText = '';
 
     const arena = this.currentArena;
-    this.physics = new PenPhysicsWorld(arena, this.floorY, this.surface, {
-      onCollision: (ev) =>
-        this.handlePhysicsCollision(ev.kind, ev.x, ev.y, ev.z, ev.speed, ev.acousticA, ev.acousticB, ev.momentum),
-      onKO: (penId) => this.handlePenKO(penId),
-      onTeeterStart: (penId) => this.handleTeeterStart(penId),
-      onGripSave: (penId) => this.handleGripSave(penId),
-    });
+    // LAN clients never simulate: they mirror host snapshots. A local physics
+    // world would double-fire KO sounds/particles and waste CPU on a ghost sim.
+    const isNetClient = this.netPlan !== null && this.netRole === 'client';
+    if (!isNetClient) {
+      this.physics = new PenPhysicsWorld(arena, this.floorY, this.surface, {
+        onCollision: (ev) =>
+          this.handlePhysicsCollision(ev.kind, ev.x, ev.y, ev.z, ev.speed, ev.acousticA, ev.acousticB, ev.momentum),
+        onKO: (penId) => this.handlePenKO(penId),
+        onTeeterStart: (penId) => this.handleTeeterStart(penId),
+        onGripSave: (penId) => this.handleGripSave(penId),
+      });
+    }
 
     const isParty = this.config.mode === 'party';
 
@@ -937,12 +956,25 @@ export class PenFightEngine {
               ? 'teamA'
               : 'teamB'
             : ((`solo${i + 1}`) as FighterSlot['team']);
+        // LAN party: every pen belongs to a device. Pens this device owns keep a
+        // real `pN` controller; the rest are remote ('net') and are neither
+        // locally draggable nor AI — they arrive via host snapshots.
+        const netOwner = this.netPlan?.owners[`p${i + 1}`] ?? null;
+        const mine = netOwner === null || netOwner === this.netLocalId;
+        const controller: FighterSlot['controller'] = netOwner
+          ? mine
+            ? (`p${i + 1}` as FighterSlot['controller'])
+            : 'net'
+          : isHuman
+            ? (`p${i + 1}` as FighterSlot['controller'])
+            : 'ai';
+        const remote = netOwner !== null && !mine;
         return {
-          id: isHuman ? `p${i + 1}` : `ai${i + 1}`,
-          label: isHuman ? `Player ${i + 1}` : `AI ${i + 1}`,
-          shortLabel: isHuman ? `P${i + 1}` : `AI${i + 1}`,
+          id: `p${i + 1}`,
+          label: remote ? `Player ${i + 1} (LAN)` : `Player ${i + 1}`,
+          shortLabel: `P${i + 1}`,
           team,
-          controller: (isHuman ? `p${i + 1}` : 'ai') as FighterSlot['controller'],
+          controller,
           penId: penLine[i % penLine.length],
           color: PARTY_COLORS[i % PARTY_COLORS.length],
           alive: true,
@@ -954,8 +986,17 @@ export class PenFightEngine {
       const spawns = computePartySpawns(arena, total);
       this.fighters.forEach((f, i) => {
         const sp = spawns[i];
-        this.physics!.addPen(f.id, PEN_MAP[f.penId], sp.x, sp.z, sp.yaw, 0.32);
-        this.createVisualPen(f);
+        if (this.physics) {
+          this.physics.addPen(f.id, PEN_MAP[f.penId], sp.x, sp.z, sp.yaw, 0.32);
+        }
+        const vp = this.createVisualPen(f);
+        if (!this.physics) {
+          // LAN client: pre-place meshes from the same deterministic spawn table
+          // (computePartySpawns) so round start matches the host's layout; the
+          // first snapshot corrects any residual offset.
+          vp.mesh.position.set(sp.x, 0.32, sp.z);
+          vp.mesh.rotation.y = sp.yaw;
+        }
       });
 
       // Interleave human and AI turns so nobody waits through a long AI block
@@ -997,8 +1038,10 @@ export class PenFightEngine {
         },
       ];
 
-      this.physics.addPen('p1', PEN_MAP[this.config.p1PenId], -6.6, 0.6, 1.48, 0.32);
-      this.physics.addPen('p2', PEN_MAP[oppPenId], 6.6, -0.6, -1.66, 0.32);
+      if (this.physics) {
+        this.physics.addPen('p1', PEN_MAP[this.config.p1PenId], -6.6, 0.6, 1.48, 0.32);
+        this.physics.addPen('p2', PEN_MAP[oppPenId], 6.6, -0.6, -1.66, 0.32);
+      }
       this.createVisualPen(this.fighters[0]);
       this.createVisualPen(this.fighters[1]);
       // Alternate who goes first each round for fairness
@@ -1006,16 +1049,25 @@ export class PenFightEngine {
     }
 
     // Settle physics for a few ticks so pens sit crisply flush on the desk
-    for (let i = 0; i < 6; i++) {
-      this.physics.step(1 / 120);
+    if (this.physics) {
+      for (let i = 0; i < 6; i++) {
+        this.physics.step(1 / 120);
+      }
+      this.syncVisualsFromPhysics();
     }
-    this.syncVisualsFromPhysics();
 
     this.turnIndex = 0;
     this.activeFighterId = this.turnOrder[0];
     const first = this.fighters.find((f) => f.id === this.activeFighterId);
     this.turnPhase = first?.controller === 'ai' ? 'ai_thinking' : 'aiming';
     if (this.turnPhase === 'ai_thinking') this.aiTimer = 0.85;
+
+    // LAN: clients hold in 'awaiting_net' until the host's snapshot stream
+    // starts (the host begins broadcasting as soon as its own round is built).
+    if (this.netPlan && this.netRole === 'client') {
+      this.netSnapshot = null;
+      this.turnPhase = 'awaiting_net';
+    }
 
     this.resetKeyboardDefaultAngles();
 
@@ -1063,6 +1115,15 @@ export class PenFightEngine {
   }
 
   public nextRoundOrWave(): void {
+    // LAN client: the host owns round progression — request it.
+    if (this.netPlan && this.netRole === 'client') {
+      this.sendNetMessage({ t: 'rematch' });
+      return;
+    }
+    this.doNextRound();
+  }
+
+  private doNextRound(): void {
     soundEngine.playClick();
     if (this.turnPhase === 'match_end') {
       this.startMatch();
@@ -1072,11 +1133,24 @@ export class PenFightEngine {
     this.setupRound();
   }
 
+  /** Host: a client requested the next round / rematch. */
+  public netApplyRematch(): void {
+    if (this.netRole !== 'host') return;
+    this.doNextRound();
+  }
+
   public restartMatch(): void {
+    if (this.netPlan && this.netRole === 'client') {
+      this.sendNetMessage({ t: 'rematch' });
+      return;
+    }
     this.startMatch();
   }
 
   public returnToSetup(): void {
+    if (this.netPlan && this.netRole === 'client') {
+      this.netLeave();
+    }
     this.openSetup(this.config.mode);
   }
 
@@ -1316,6 +1390,30 @@ export class PenFightEngine {
     const fighter = this.fighters.find((f) => f.id === cmd.penId);
     if (!fighter || !fighter.alive || !this.physics) return;
 
+    // LAN client: forward the flick to the authoritative host; the world only
+    // changes when the host's snapshot stream echoes the result back.
+    if (this.netPlan && this.netRole === 'client') {
+      if (this.isLocalNetPen(cmd.penId)) {
+        this.sendNetMessage({ t: 'flick', cmd });
+      }
+      this.emitHUD();
+      return;
+    }
+
+    this.applyFlickSim(cmd);
+
+    // LAN host: echo the flick so clients can play the sound/juice locally.
+    if (this.netPlan && this.netRole === 'host') {
+      this.sendNetMessage({ t: 'flick', cmd });
+    }
+    this.emitHUD();
+  }
+
+  /** Authoritative flick application (host & offline play only). */
+  private applyFlickSim(cmd: FlickCommand): void {
+    const fighter = this.fighters.find((f) => f.id === cmd.penId);
+    if (!fighter || !fighter.alive || !this.physics) return;
+
     if (this.isHumanController(fighter.controller)) {
       this.hasFlickedOnce = true;
     }
@@ -1329,11 +1427,41 @@ export class PenFightEngine {
     this.turnPhase = 'simulating';
     this.simTimer = 0;
     this.settleTimer = 0;
+  }
+
+  /** Host: apply a flick forwarded by a client (gated to its turn & pen). */
+  public netApplyRemoteFlick(cmd: FlickCommand): void {
+    if (this.netRole !== 'host' || !this.netPlan) return;
+    const fighter = this.fighters.find((f) => f.id === cmd.penId);
+    // Only pens a CLIENT owns (host-owned pens come through submitFlick), and
+    // only while that pen is the active fighter waiting in 'aiming'.
+    if (!fighter || this.isLocalNetPen(cmd.penId)) return;
+    if (this.activeFighterId !== cmd.penId || this.turnPhase !== 'aiming') return;
+    this.applyFlickSim(cmd);
+    this.sendNetMessage({ t: 'flick', cmd });
     this.emitHUD();
+  }
+
+  /** Client: juice-only echo of a flick the host just applied (sound + haptic). */
+  public netEchoFlick(cmd: FlickCommand): void {
+    if (this.netRole !== 'client') return;
+    soundEngine.playFlick(cmd.power, cmd.hop);
+    triggerHaptic(12);
+  }
+
+  private isLocalNetPen(penId: string): boolean {
+    return this.netPlan?.owners[penId] === this.netLocalId;
+  }
+
+  private sendNetMessage(msg: NetMessage): void {
+    this.netOut?.(msg);
   }
 
   private advanceTurnAfterSettle(): void {
     if (!this.physics) return;
+    // LAN: turn advancement is host-authoritative (settle-driven). Clients
+    // receive the resulting turn state inside each snapshot.
+    if (this.netPlan && this.netRole === 'client') return;
 
     // Sync alive & teetering states
     for (const f of this.fighters) {
@@ -2097,6 +2225,20 @@ export class PenFightEngine {
         }
       }
 
+      // LAN sync: the host streams snapshots at ~20 Hz; clients apply the
+      // latest authoritative state to meshes & turn state every frame.
+      if (this.netPlan) {
+        if (this.netRole === 'host') {
+          this.netBroadcastAccum += rawDt;
+          if (this.netBroadcastAccum >= 0.05) {
+            this.netBroadcastAccum = 0;
+            this.pushNetSnapshot();
+          }
+        } else if (this.netRole === 'client') {
+          this.applyNetSnapshot();
+        }
+      }
+
       this.updatePenMarkersAndEdgeGlows();
       this.updateAimVisuals();
 
@@ -2671,8 +2813,125 @@ export class PenFightEngine {
     };
   }
 
-  private emitHUD(): void {
-    this.onHUDUpdate({
+  // ---------------------------------------------------------------------------
+  // Local WiFi multiplayer (authoritative host <-> mirror clients)
+  // ---------------------------------------------------------------------------
+
+  /** Adopt the distributed match plan and start the LAN match. */
+  public netStartMatch(plan: NetMatchPlan, localId: DeviceId, role: 'host' | 'client'): void {
+    this.netPlan = plan;
+    this.netLocalId = localId;
+    this.netRole = role;
+    this.startMatch(plan.config);
+  }
+
+  /** Leave LAN mode; back to fully-local simulation. */
+  public netLeave(): void {
+    this.netPlan = null;
+    this.netRole = null;
+    this.netLocalId = 'host';
+    this.netSnapshot = null;
+  }
+
+  /**
+   * Mid-match ownership change (a peer left): re-derive local controllers
+   * without rebuilding the round. Clients receive the updated plan as a
+   * re-broadcast of the `start` message.
+   */
+  public netUpdatePlan(plan: NetMatchPlan): void {
+    if (!this.netPlan || this.netRole === null) return;
+    this.netPlan = plan;
+    for (const f of this.fighters) {
+      const owner = plan.owners[f.id];
+      if (owner === undefined) continue;
+      const mine = owner === this.netLocalId;
+      if (mine && f.controller === 'net') {
+        f.controller = f.id as FighterSlot['controller'];
+      } else if (!mine && f.controller !== 'net') {
+        f.controller = 'net';
+      }
+    }
+    this.emitHUD();
+  }
+
+  /** Client: ingest an authoritative snapshot pushed by the host. */
+  public netIngestState(pens: PenBodySnapshot[], hud: GameHUDState): void {
+    if (this.netRole !== 'client') return;
+    this.netSnapshot = { hud, pens };
+    if (this.screen !== 'playing') return;
+    // The host cannot see our local aim gesture — overlay the locally computed
+    // aim info so the power/spin meter doesn't flicker between snapshots.
+    const localAim = this.computeAimHUD();
+    const merged = localAim.active ? { ...hud, aim: localAim } : hud;
+    this.lastHudState = merged;
+    this.onHUDUpdate(merged);
+  }
+
+  private pushNetSnapshot(): void {
+    if (!this.netPlan || !this.physics) return;
+    const pens: PenBodySnapshot[] = [];
+    for (const [id, e] of this.physics.pens) {
+      pens.push({
+        id,
+        px: e.body.position.x,
+        py: e.body.position.y,
+        pz: e.body.position.z,
+        qx: e.body.quaternion.x,
+        qy: e.body.quaternion.y,
+        qz: e.body.quaternion.z,
+        qw: e.body.quaternion.w,
+        vx: e.body.velocity.x,
+        vy: e.body.velocity.y,
+        vz: e.body.velocity.z,
+        wx: e.body.angularVelocity.x,
+        wy: e.body.angularVelocity.y,
+        wz: e.body.angularVelocity.z,
+        alive: e.alive,
+        teetering: e.teetering,
+      });
+    }
+    this.sendNetMessage({
+      t: 'state',
+      hud: this.lastHudState ?? this.buildHudState(),
+      pens,
+    });
+  }
+
+  private applyNetSnapshot(): void {
+    const snap = this.netSnapshot;
+    if (!snap) return;
+    for (const s of snap.pens) {
+      const vp = this.visualPens.get(s.id);
+      if (vp) {
+        vp.mesh.position.set(s.px, s.py, s.pz);
+        vp.mesh.quaternion.set(s.qx, s.qy, s.qz, s.qw);
+      }
+      const f = this.fighters.find((x) => x.id === s.id);
+      if (f) {
+        f.alive = s.alive;
+        f.teetering = s.teetering;
+      }
+    }
+    // Mirror the authoritative turn/match state from the host's HUD.
+    this.turnPhase = snap.hud.turnPhase;
+    this.activeFighterId = snap.hud.activeFighterId;
+    this.roundNumber = snap.hud.roundNumber;
+    this.scoreA = snap.hud.scoreA;
+    this.scoreB = snap.hud.scoreB;
+    this.partyScores = { ...snap.hud.partyScores };
+    this.winnerTeam = snap.hud.winnerTeam;
+    this.winnerText = snap.hud.winnerText;
+    this.banner = snap.hud.banner;
+    this.lastImpactSpeed = snap.hud.lastImpactSpeed;
+    this.emotes = [...snap.hud.emotes];
+    this.hasFlickedOnce = snap.hud.hasFlickedOnce;
+    this.turnCount = snap.hud.turnCount;
+  }
+
+  private lastHudState: GameHUDState | null = null;
+
+  private buildHudState(): GameHUDState {
+    return {
       screen: this.screen,
       turnPhase: this.turnPhase,
       mode: this.config.mode,
@@ -2709,7 +2968,12 @@ export class PenFightEngine {
       tableScale: this.config.tableScale,
       partyPens: [...this.config.partyPens],
       partyScores: { ...this.partyScores },
-    });
+    };
+  }
+
+  private emitHUD(): void {
+    this.lastHudState = this.buildHudState();
+    this.onHUDUpdate(this.lastHudState);
   }
 
   public dispose(): void {

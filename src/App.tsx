@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   ArrowRight,
   ArrowUpFromLine,
@@ -19,6 +20,9 @@ import { GameHUDState, GameMode, PenBarrelStyle } from './game/types';
 import { HomeScreen } from './components/HomeScreen';
 import { PenSetupOverlay } from './components/PenSetupOverlay';
 import { ControlsHelpModal } from './components/ControlsHelpModal';
+import { LanLobby, type LanServiceInfo } from './components/LanLobby';
+import { LanSession } from './game/net/link';
+import type { LobbyDevice } from './game/net/protocol';
 
 export function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -33,11 +37,28 @@ export function App() {
   const [showEmotes, setShowEmotes] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
 
+  // Local WiFi multiplayer (LAN party) UI state
+  const [lanPhase, setLanPhase] = useState<
+    'closed' | 'chooser' | 'hosting' | 'joining' | 'lobby'
+  >('closed');
+  const [lanDevices, setLanDevices] = useState<LobbyDevice[]>([]);
+  const [lanServices, setLanServices] = useState<LanServiceInfo[]>([]);
+  const [lanRoom, setLanRoom] = useState('');
+  const [lanError, setLanError] = useState<string | null>(null);
+  const [lanConnected, setLanConnected] = useState(false);
+  const [lanPlayerCount, setLanPlayerCount] = useState(4);
+  const [lanFormat, setLanFormat] = useState<'ffa' | 'teams'>('ffa');
+  const [netRole, setNetRole] = useState<'host' | 'client' | null>(null);
+  const hudRef = useRef<GameHUDState | null>(null);
+  const sessionRef = useRef<LanSession | null>(null);
+  const isNative = Capacitor.isNativePlatform();
+
   useEffect(() => {
     const el = mountRef.current;
     if (!el) return;
 
     const engine = new PenFightEngine(el, (nextHud) => {
+      hudRef.current = nextHud;
       setHud(nextHud);
       setP1PenId(nextHud.p1PenId);
       setP2PenId(nextHud.p2PenId);
@@ -50,6 +71,8 @@ export function App() {
     engineRef.current = engine;
 
     return () => {
+      void sessionRef.current?.stop();
+      sessionRef.current = null;
       engine.dispose();
       engineRef.current = null;
     };
@@ -82,6 +105,134 @@ export function App() {
   const handleMenuFocus = useCallback((idx: number) => {
     engineRef.current?.setMenuFocus(idx);
   }, []);
+
+  // ---------------------------------------------------------------------------
+  // Local WiFi multiplayer (LAN party) — host advertises, clients discover.
+  // ---------------------------------------------------------------------------
+  const leaveLan = useCallback(() => {
+    const session = sessionRef.current;
+    sessionRef.current = null;
+    if (session) void session.stop();
+    engineRef.current?.netLeave();
+    if (hudRef.current?.screen === 'playing') engineRef.current?.goToMenu();
+    setLanPhase('closed');
+    setLanDevices([]);
+    setLanServices([]);
+    setLanRoom('');
+    setLanError(null);
+    setLanConnected(false);
+    setNetRole(null);
+  }, []);
+
+  const attachSession = useCallback((session: LanSession) => {
+    sessionRef.current = session;
+    engineRef.current!.netOut = session.netSend;
+
+    session.on('lobby', (devices) => setLanDevices(devices));
+    session.on('error', (msg) => setLanError(msg));
+    session.on('serviceFound', (svc) =>
+      setLanServices((prev) =>
+        prev.some((s) => s.host === svc.host && s.port === svc.port) ? prev : [...prev, svc]
+      )
+    );
+    session.on('serviceLost', (svc) =>
+      setLanServices((prev) => prev.filter((s) => s.name !== svc.name))
+    );
+    session.on('connected', () => {
+      setLanConnected(true);
+      setLanPhase('lobby');
+    });
+    session.on('disconnected', () => {
+      setLanError('Connection to the host was lost.');
+      leaveLan();
+    });
+    session.on('peerLeft', () => setLanError('A player left the match.'));
+
+    // Engine-bound hooks
+    session.onFlick = (cmd) => {
+      if (session.role === 'host') {
+        engineRef.current?.netApplyRemoteFlick(cmd);
+      } else {
+        engineRef.current?.netEchoFlick(cmd);
+      }
+    };
+    session.onState = (s) => engineRef.current?.netIngestState(s.pens, s.hud);
+    session.onRematch = () => engineRef.current?.netApplyRematch();
+
+    session.on('matchStart', (plan) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      if (hudRef.current?.screen === 'playing') {
+        // Re-broadcast with reshuffled owners (a peer left mid-match).
+        engine.netUpdatePlan(plan);
+      } else {
+        setNetRole(session.role);
+        setLanPhase('closed');
+        setLanError(null);
+        engine.netStartMatch(plan, session.localId, session.role);
+      }
+    });
+  }, [leaveLan]);
+
+  /** Home menu entry: pick host vs join before touching the network. */
+  const hostLanChooser = useCallback(() => {
+    setLanError(null);
+    setLanPhase('chooser');
+  }, []);
+
+  const hostLan = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    setLanError(null);
+    setLanDevices([]);
+    setLanServices([]);
+    setLanConnected(false);
+    const config = engine.getConfig();
+    setLanPlayerCount(config.playerCount);
+    setLanFormat(config.partyFormat);
+    setLanPhase('hosting');
+    const session = new LanSession({ role: 'host', config });
+    attachSession(session);
+    void session.startHost(config).then(() => setLanRoom(session.serviceName));
+  }, [attachSession]);
+
+  const joinLan = useCallback(() => {
+    setLanError(null);
+    setLanDevices([]);
+    setLanServices([]);
+    setLanConnected(false);
+    setLanPhase('joining');
+    const session = new LanSession({ role: 'client' });
+    attachSession(session);
+    void session.discover();
+  }, [attachSession]);
+
+  const startLanMatch = useCallback(() => {
+    sessionRef.current?.startMatch();
+  }, []);
+
+  const joinLanService = useCallback((svc: LanServiceInfo) => {
+    void sessionRef.current?.connect(svc);
+  }, []);
+
+  const changeLanPlayerCount = useCallback((n: number) => {
+    setLanPlayerCount(n);
+    sessionRef.current?.setPlayerCount(n);
+  }, []);
+
+  const changeLanFormat = useCallback((f: 'ffa' | 'teams') => {
+    setLanFormat(f);
+    sessionRef.current?.setPartyFormat(f);
+  }, []);
+
+  /** MAIN MENU exits also tear down an active LAN session. */
+  const handleGoToMenu = useCallback(() => {
+    if (netRole) {
+      leaveLan();
+    } else {
+      engineRef.current?.goToMenu();
+    }
+  }, [netRole, leaveLan]);
 
   const handleSetPartyPen = (index: number, penId: PenBarrelStyle) => {
     if (!hud) return;
@@ -134,6 +285,9 @@ export function App() {
     if (!hud) return { text: '', shortText: '', accent: '#111110', pulse: false };
     if (hud.turnPhase === 'simulating') {
       return { text: 'IN MOTION', shortText: 'LIVE', accent: '#e63218', pulse: true };
+    }
+    if (hud.turnPhase === 'awaiting_net') {
+      return { text: 'SYNCING // HOST', shortText: 'SYNC', accent: '#e63218', pulse: true };
     }
     if (hud.turnPhase === 'ai_thinking') {
       const f = hud.fighters.find((x) => x.id === hud.activeFighterId);
@@ -189,6 +343,7 @@ export function App() {
           modalOpen={showHelp}
           onQuickPlay={handleQuickPlay}
           onSelectMode={selectMode}
+          onLanParty={hostLanChooser}
           onOpenArmory={handleOpenArmory}
           onToggleMute={handleToggleMute}
           onOpenHelp={handleOpenHelp}
@@ -233,6 +388,30 @@ export function App() {
               engineRef.current?.startMatch();
             }
           }}
+        />
+      )}
+
+      {/* =================================================================== */}
+      {/* 2b. LOCAL WIFI (LAN) PARTY LOBBY                                    */}
+      {/* =================================================================== */}
+      {lanPhase !== 'closed' && hud?.screen !== 'playing' && (
+        <LanLobby
+          phase={lanPhase}
+          isNative={isNative}
+          roomName={lanRoom}
+          devices={lanDevices}
+          services={lanServices}
+          playerCount={lanPlayerCount}
+          partyFormat={lanFormat}
+          error={lanError}
+          connected={lanConnected}
+          onStartMatch={startLanMatch}
+          onLeave={leaveLan}
+          onHost={hostLan}
+          onJoin={joinLan}
+          onJoinService={joinLanService}
+          onChangePlayerCount={changeLanPlayerCount}
+          onChangePartyFormat={changeLanFormat}
         />
       )}
 
@@ -604,11 +783,11 @@ export function App() {
                     <button
                       onClick={() => {
                         setShowMobileMenu(false);
-                        engineRef.current?.goToMenu();
+                        handleGoToMenu();
                       }}
                       className="flex min-h-[42px] cursor-pointer items-center justify-between bg-[#e63218] px-3 py-2 font-mono-tech text-[11px] font-bold uppercase text-[#f4f1ea]"
                     >
-                      <span>MAIN MENU</span>
+                      <span>{netRole ? 'LEAVE MATCH' : 'MAIN MENU'}</span>
                       <Home className="h-4 w-4" />
                     </button>
                   </div>
@@ -647,9 +826,9 @@ export function App() {
                   <RotateCcw className="h-3.5 w-3.5" />
                 </button>
                 <button
-                  onClick={() => engineRef.current?.goToMenu()}
+                  onClick={handleGoToMenu}
                   className="flex h-9 w-9 cursor-pointer items-center justify-center text-[#111110] transition hover:bg-[#e63218] hover:text-[#f4f1ea]"
-                  title="Main Menu"
+                  title={netRole ? 'Leave LAN match' : 'Main Menu'}
                 >
                   <Home className="h-3.5 w-3.5" />
                 </button>

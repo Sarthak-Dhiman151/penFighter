@@ -12,6 +12,7 @@ interface HomeScreenProps {
   modalOpen: boolean;
   onQuickPlay: () => void;
   onSelectMode: (mode: GameMode) => void;
+  onLanParty: () => void;
   onOpenArmory: () => void;
   onToggleMute: () => void;
   onOpenHelp: () => void;
@@ -36,6 +37,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   modalOpen,
   onQuickPlay,
   onSelectMode,
+  onLanParty,
   onOpenArmory,
   onToggleMute,
   onOpenHelp,
@@ -81,6 +83,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     },
     {
       index: '05',
+      label: 'LAN PARTY — WIFI',
+      shortLabel: 'LAN WIFI',
+      tag: '2-8 PHONES',
+      desc: 'Real phones, one WiFi. Host a room, friends tap to join — up to 8 pens, no internet needed.',
+      action: onLanParty,
+    },
+    {
+      index: '06',
       label: 'PEN ARMORY',
       shortLabel: 'ARMORY',
       tag: '08 MODELS',
