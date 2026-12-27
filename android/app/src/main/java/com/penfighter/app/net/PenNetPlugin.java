@@ -287,6 +287,11 @@ public class PenNetPlugin extends Plugin {
             }
 
             @Override
+            public void onDiscoveryStopped(String serviceType) {
+                // no-op
+            }
+
+            @Override
             public void onServiceFound(NsdServiceInfo serviceInfo) {
                 // NSD frequently reports the same service repeatedly; concurrent
                 // resolveService calls fail with ALREADY_ACTIVE, so gate on name.
@@ -326,7 +331,7 @@ public class PenNetPlugin extends Plugin {
     public void stopDiscovery(PluginCall call) {
         if (nsdManager != null && discoveryListener != null) {
             try {
-                nsdManager.stopDiscovery(discoveryListener);
+                nsdManager.stopServiceDiscovery(discoveryListener);
             } catch (Exception ignored) {
                 // best effort
             }
