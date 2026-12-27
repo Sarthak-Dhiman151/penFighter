@@ -18,6 +18,7 @@ Built with **Three.js** (rendering), **cannon-es** (rigid-body physics), **React
   - **Versus AI**, a best-of-3 duel with Easy, Medium and Hard AI.
   - **Same-Screen Duel**, a 1v1 on one screen (dual keyboard on desktop).
   - **Party (2–8 pens)** with any mix of local humans and AI, in free-for-all or teams.
+  - **LAN Party (Android app)** — real phones, one WiFi: the host advertises a room, friends tap to join, up to 8 pens.
   - **Pen Armory**, a 3D viewer showing each pen's stats and its friction zones (cap, barrel, grip).
 - **Auto-scaling table.** The desk grows with the pen count so 8-pen brawls have room. You can also pick Compact, Standard or Grand.
 - **Hop button** to jump over rulers and other pens.
@@ -25,6 +26,21 @@ Built with **Three.js** (rendering), **cannon-es** (rigid-body physics), **React
 - **Procedural audio** (impacts, KOs) with a mute toggle.
 - **Career stats** (wins and KOs) saved in `localStorage`.
 - **Touch friendly**, with slingshot aiming, pinch-zoom and safe-area support.
+
+### Local WiFi multiplayer (LAN Party)
+
+Android-app only (the WebView cannot open server sockets, so a small native
+Capacitor plugin does the networking — `android/.../net/PenNetPlugin.java`):
+the host advertises an NSD service (`_penfighter._tcp.`) and listens on TCP
+port 47631; clients discover the room by mDNS and connect, no IP typing.
+
+The host is authoritative: it runs the single cannon-es world and streams
+`PenBodySnapshot`s (~20 Hz) to every client; each device sends flicks only for
+the pens the host's match plan assigned to it. Protocol messages are
+newline-delimited JSON (`src/game/net/protocol.ts`); the orchestration lives in
+`src/game/net/link.ts` and the engine hooks in `src/game/engine.ts`
+(`netStartMatch`, `netIngestState`, `pushNetSnapshot`, …).
+
 
 
 ## Customizing

@@ -133,7 +133,11 @@ export type PlayerController =
   | 'p6'
   | 'p7'
   | 'p8'
-  | 'ai';
+  | 'ai'
+  // A fighter driven by a remote device over the LAN. Locally it is neither
+  // human-controllable nor AI; the host waits for its FlickCommand, the owning
+  // client drives it.
+  | 'net';
 export type TeamId =
   | 'teamA'
   | 'teamB'
@@ -215,7 +219,10 @@ export type TurnPhase =
   | 'ai_thinking'
   | 'simulating'
   | 'round_end'
-  | 'match_end';
+  | 'match_end'
+  // LAN client: waiting for the authoritative host's world snapshot before
+  // showing the round (also used while the host confirms a forwarded flick).
+  | 'awaiting_net';
 
 export interface CalloutBanner {
   id: number;

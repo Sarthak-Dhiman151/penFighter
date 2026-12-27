@@ -7,11 +7,15 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import com.penfighter.app.net.PenNetPlugin;
 
 public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        // Registered before super.onCreate so the bridge picks it up: this is the
+        // local-only plugin that runs the NSD + TCP transport for LAN matches.
+        registerPlugin(PenNetPlugin.class);
         super.onCreate(savedInstanceState);
         // Pen fights are turn-based and players take their time lining up a shot,
         // so don't let the display sleep mid-match. The flag only applies while
