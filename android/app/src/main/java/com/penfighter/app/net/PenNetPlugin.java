@@ -302,7 +302,7 @@ public class PenNetPlugin extends Plugin {
             }
 
             @Override
-            public void onDiscoveryFailed(String serviceType, int errorCode) {
+            public void onStartDiscoveryFailed(String serviceType, int errorCode) {
                 emit("nsdError", new JSObject().put("phase", "discover").put("code", errorCode));
             }
 

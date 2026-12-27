@@ -69,10 +69,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          grep -nE "error:|e: |FAILED|Caused by|FAILURE" gradle-output.log | head -60 >> "$GITHUB_STEP_SUMMARY" || true
+          grep -nE "error:|e: |FAILED|Caused by|FAILURE|symbol:|location:" gradle-output.log | head -60 >> "$GITHUB_STEP_SUMMARY" || true
           {
             echo '```text'
-            grep -nE "error:|e: |FAILED|Caused by|FAILURE" gradle-output.log | head -40
+            grep -nE "error:|e: |FAILED|Caused by|FAILURE|symbol:|location:" gradle-output.log | head -40
             echo '```'
           } > /tmp/gradle-errors.md
           if [ -s /tmp/gradle-errors.md ] && [ -n "${{ github.event.pull_request.number }}" ]; then
