@@ -22,6 +22,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 jobs:
   apk:
@@ -60,16 +61,23 @@ jobs:
           set -o pipefail
           ./gradlew assembleDebug --stacktrace 2>&1 | tee gradle-output.log
 
-      # The sandbox that drives PRs cannot fetch Actions logs (blob host is
-      # unreachable), so surface compile errors through the job summary.
+      # The sandbox that drives PRs cannot fetch Actions logs or artifacts
+      # (blob hosts are unreachable), so surface compile errors as a PR comment.
       - name: Dump build errors to the job summary
         if: failure()
         working-directory: android
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           grep -nE "error:|e: |FAILED|Caused by|FAILURE" gradle-output.log | head -60 >> "$GITHUB_STEP_SUMMARY" || true
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          tail -80 gradle-output.log >> "$GITHUB_STEP_SUMMARY" || true
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo '```text'
+            grep -nE "error:|e: |FAILED|Caused by|FAILURE" gradle-output.log | head -40
+            echo '```'
+          } > /tmp/gradle-errors.md
+          if [ -s /tmp/gradle-errors.md ] && [ -n "${{ github.event.pull_request.number }}" ]; then
+            gh pr comment "${{ github.event.pull_request.number }}" --body-file /tmp/gradle-errors.md
+          fi
 
       # Signed builds belong to .github/workflows/release.yml and only run for a
       # version tag; this workflow hands out a debug APK for install testing.
