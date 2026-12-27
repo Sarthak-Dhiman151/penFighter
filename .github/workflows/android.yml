@@ -56,7 +56,20 @@ jobs:
 
       - name: Assemble debug APK
         working-directory: android
-        run: ./gradlew assembleDebug
+        run: |
+          set -o pipefail
+          ./gradlew assembleDebug --stacktrace 2>&1 | tee gradle-output.log
+
+      # The sandbox that drives PRs cannot fetch Actions logs (blob host is
+      # unreachable), so surface compile errors through the job summary.
+      - name: Dump build errors to the job summary
+        if: failure()
+        working-directory: android
+        run: |
+          grep -nE "error:|e: |FAILED|Caused by|FAILURE" gradle-output.log | head -60 >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          tail -80 gradle-output.log >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       # Signed builds belong to .github/workflows/release.yml and only run for a
       # version tag; this workflow hands out a debug APK for install testing.
